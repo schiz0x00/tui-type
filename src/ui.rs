@@ -1,4 +1,4 @@
-use chrono::Local;
+use jiff::tz::TimeZone;
 use ratatui::prelude::*;
 use ratatui::widgets::*;
 use unicode_width::UnicodeWidthStr;
@@ -386,8 +386,8 @@ fn render_history(frame: &mut Frame, app: &App, area: Rect) {
                 Span::styled(
                     result
                         .timestamp
-                        .with_timezone(&Local)
-                        .format("%Y-%m-%d %H:%M %Z")
+                        .to_zoned_datetime(TimeZone::system())
+                        .strftime("%Y-%m-%d %H:%M %:z")
                         .to_string(),
                     subtle(app),
                 ),

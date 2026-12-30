@@ -2,8 +2,8 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, Utc};
 use fs4::FileExt;
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::modes::Mode;
@@ -21,7 +21,7 @@ pub struct TestResult {
     pub total_chars: usize,
     pub duration: f64,
     pub mode: Mode,
-    pub timestamp: DateTime<Utc>,
+    pub timestamp: Timestamp,
 }
 
 impl TestResult {
@@ -53,7 +53,7 @@ impl TestResult {
             total_chars: total,
             duration,
             mode: mode.clone(),
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
         }
     }
 
@@ -212,7 +212,7 @@ fn quarantine_path(path: &Path) -> io::Result<PathBuf> {
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("history.json");
-    let timestamp = Utc::now().format("%Y%m%dT%H%M%SZ");
+    let timestamp = Timestamp::now().strftime("%Y%m%dT%H%M%SZ");
     for sequence in 0..1_000 {
         let candidate = directory.join(format!(
             "{file_name}.corrupt-{timestamp}-{}-{sequence}",
@@ -244,6 +244,15 @@ mod tests {
         assert!((result.wpm - 5.0).abs() < 0.001);
         assert!((result.raw_wpm - 6.0).abs() < 0.001);
         assert!((result.accuracy - 83.333).abs() < 0.01);
+    }
+
+    #[test]
+    fn chrono_era_timestamps_still_load() {
+        let mut value =
+            serde_json::to_value(TestResult::from_counts(1, 0, 1.0, &Mode::Quote)).unwrap();
+        value["timestamp"] = "2026-03-04T05:06:07.123456789Z".into();
+        let result: TestResult = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(serde_json::to_value(result).unwrap(), value);
     }
 
     #[test]

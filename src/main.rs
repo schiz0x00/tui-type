@@ -11,13 +11,13 @@ mod ui;
 use std::io::{self, Write};
 use std::time::Duration;
 
-use chrono::Local;
 use clap::Parser;
 use crossterm::{
     event::{self, Event, KeyCode, KeyEventKind, KeyModifiers},
     execute,
     terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
 };
+use jiff::tz::TimeZone;
 use ratatui::prelude::*;
 
 use app::{App, AppState};
@@ -220,8 +220,8 @@ fn print_history() -> io::Result<()> {
             result.duration,
             result
                 .timestamp
-                .with_timezone(&Local)
-                .format("%Y-%m-%d %H:%M %Z"),
+                .to_zoned_datetime(TimeZone::system())
+                .strftime("%Y-%m-%d %H:%M %:z"),
         );
     }
     Ok(())
