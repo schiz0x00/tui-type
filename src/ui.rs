@@ -1,10 +1,11 @@
-use chrono::Local;
+use jiff::tz::TimeZone;
 use ratatui::prelude::*;
 use ratatui::widgets::*;
 use unicode_width::UnicodeWidthStr;
 
 use crate::app::{typing_counts, App, AppState, TypingState};
 use crate::modes::{Mode, ModeConfig};
+use crate::stats::format_local_time;
 use crate::themes::Theme;
 
 const MIN_WIDTH: u16 = 32;
@@ -384,11 +385,7 @@ fn render_history(frame: &mut Frame, app: &App, area: Rect) {
                 ),
                 Span::styled(format!("{:<10} ", result.mode.short_label()), fg(app)),
                 Span::styled(
-                    result
-                        .timestamp
-                        .with_timezone(&Local)
-                        .format("%Y-%m-%d %H:%M %Z")
-                        .to_string(),
+                    format_local_time(result.timestamp, TimeZone::system()),
                     subtle(app),
                 ),
             ]));

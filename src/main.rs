@@ -11,19 +11,19 @@ mod ui;
 use std::io::{self, Write};
 use std::time::Duration;
 
-use chrono::Local;
 use clap::Parser;
 use crossterm::{
     event::{self, Event, KeyCode, KeyEventKind, KeyModifiers},
     execute,
     terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
 };
+use jiff::tz::TimeZone;
 use ratatui::prelude::*;
 
 use app::{App, AppState};
 use cli::Cli;
 use config::Config;
-use stats::HistoryStore;
+use stats::{format_local_time, HistoryStore};
 use text::TextGenerator;
 
 const ACTIVE_REFRESH_RATE: Duration = Duration::from_millis(250);
@@ -218,10 +218,7 @@ fn print_history() -> io::Result<()> {
             result.accuracy,
             result.mode.short_label(),
             result.duration,
-            result
-                .timestamp
-                .with_timezone(&Local)
-                .format("%Y-%m-%d %H:%M %Z"),
+            format_local_time(result.timestamp, TimeZone::system()),
         );
     }
     Ok(())
