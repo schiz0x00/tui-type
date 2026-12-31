@@ -2,8 +2,8 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, Utc};
 use fs4::FileExt;
+use jiff::{tz::TimeZone, Timestamp};
 use serde::{Deserialize, Serialize};
 
 use crate::modes::Mode;
@@ -21,7 +21,7 @@ pub struct TestResult {
     pub total_chars: usize,
     pub duration: f64,
     pub mode: Mode,
-    pub timestamp: DateTime<Utc>,
+    pub timestamp: Timestamp,
 }
 
 impl TestResult {
@@ -53,7 +53,7 @@ impl TestResult {
             total_chars: total,
             duration,
             mode: mode.clone(),
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
         }
     }
 
@@ -74,6 +74,14 @@ impl TestResult {
             .validate()
             .map_err(|message| io::Error::new(io::ErrorKind::InvalidData, message))
     }
+}
+
+/// Formats a stored timestamp as wall-clock time in `time_zone` for display.
+pub fn format_local_time(timestamp: Timestamp, time_zone: TimeZone) -> String {
+    timestamp
+        .to_zoned_datetime(time_zone)
+        .strftime("%Y-%m-%d %H:%M %Z")
+        .to_string()
 }
 
 #[derive(Debug, Clone)]
@@ -212,7 +220,7 @@ fn quarantine_path(path: &Path) -> io::Result<PathBuf> {
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("history.json");
-    let timestamp = Utc::now().format("%Y%m%dT%H%M%SZ");
+    let timestamp = Timestamp::now().strftime("%Y%m%dT%H%M%SZ");
     for sequence in 0..1_000 {
         let candidate = directory.join(format!(
             "{file_name}.corrupt-{timestamp}-{}-{sequence}",
@@ -281,6 +289,104 @@ mod tests {
             thread.join().unwrap();
         }
         assert_eq!(store.load().unwrap().len(), 8);
+    }
+
+    fn history_entry(timestamp: &str) -> String {
+        format!(
+            r#"{{"wpm":60.0,"raw_wpm":60.0,"accuracy":100.0,"correct_chars":5,
+                "incorrect_chars":0,"total_chars":5,"duration":1.0,"mode":"Quote",
+                "timestamp":"{timestamp}"}}"#
+        )
+    }
+
+    #[test]
+    fn stored_timestamps_load_as_the_same_instants() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("history.json");
+        let entries = [
+            history_entry("2026-10-21T13:24:35.123456789Z"),
+            history_entry("2026-10-21T13:24:35Z"),
+            history_entry("2026-10-21T16:24:35+03:00"),
+        ];
+        fs::write(&path, format!("[{}]", entries.join(","))).unwrap();
+
+        let instants: Vec<_> = HistoryStore::new(path)
+            .load()
+            .unwrap()
+            .iter()
+            .map(|result| {
+                (
+                    result.timestamp.as_second(),
+                    result.timestamp.subsec_nanosecond(),
+                )
+            })
+            .collect();
+
+        assert_eq!(
+            instants,
+            [
+                (1_792_589_075, 123_456_789),
+                (1_792_589_075, 0),
+                (1_792_589_075, 0),
+            ]
+        );
+    }
+
+    #[test]
+    fn timestamps_are_saved_as_utc_rfc_3339_strings_and_round_trip() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = HistoryStore::new(directory.path().join("history.json"));
+        let mut result = TestResult::from_counts(1, 0, 1.0, &Mode::Quote);
+        result.timestamp = Timestamp::new(1_792_589_075, 123_456_789).unwrap();
+        store.append(&result).unwrap();
+
+        let saved: serde_json::Value =
+            serde_json::from_slice(&fs::read(store.path()).unwrap()).unwrap();
+        assert_eq!(saved[0]["timestamp"], "2026-10-21T13:24:35.123456789Z");
+        assert_eq!(store.load().unwrap()[0].timestamp, result.timestamp);
+    }
+
+    #[test]
+    fn corrupt_history_backup_name_has_a_utc_time_process_id_and_sequence() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("history.json");
+        let utc_stamp = || Timestamp::now().strftime("%Y%m%dT%H%M%SZ").to_string();
+
+        let before = utc_stamp();
+        let backup = quarantine_path(&path).unwrap();
+        let after = utc_stamp();
+
+        let name = backup.file_name().unwrap().to_str().unwrap();
+        let suffix = name.strip_prefix("history.json.corrupt-").unwrap();
+        let (stamp, rest) = suffix.split_once('-').unwrap();
+        let shape: String = stamp
+            .chars()
+            .map(|c| if c.is_ascii_digit() { '0' } else { c })
+            .collect();
+        assert_eq!(shape, "00000000T000000Z");
+        assert!(before.as_str() <= stamp && stamp <= after.as_str());
+        assert_eq!(rest, format!("{}-0", std::process::id()));
+    }
+
+    #[test]
+    fn local_time_shows_minutes_and_the_zone_abbreviation() {
+        let eastern = TimeZone::posix("EST5EDT,M3.2.0,M11.1.0").unwrap();
+        let summer = Timestamp::new(1_783_166_700, 123_456_789).unwrap();
+        let winter = Timestamp::new(1_768_478_700, 0).unwrap();
+
+        assert_eq!(
+            format_local_time(summer, eastern.clone()),
+            "2026-07-04 08:05 EDT"
+        );
+        assert_eq!(format_local_time(winter, eastern), "2026-01-15 07:05 EST");
+        assert_eq!(
+            format_local_time(summer, TimeZone::fixed(jiff::tz::offset(3))),
+            "2026-07-04 15:05 +03"
+        );
+        assert_eq!(
+            format_local_time(summer, TimeZone::unknown()),
+            "2026-07-04 12:05 UTC"
+        );
     }
 
     #[test]
