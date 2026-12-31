@@ -115,6 +115,12 @@ mod tests {
     }
 
     #[test]
+    fn random_quote_returns_an_embedded_quote() {
+        let generator = TextGenerator::new(None).unwrap();
+        assert!(generator.quotes.contains(&generator.random_quote()));
+    }
+
+    #[test]
     fn paragraphs_are_valid_deduplicated_wordlists() {
         assert_eq!(
             TextGenerator::parse_words("one two\n\nthree\ttwo four"),
