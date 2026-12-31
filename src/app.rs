@@ -8,7 +8,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use crate::config::Config;
 use crate::modes::{Mode, ModeConfig};
 use crate::sound::Ticker;
-use crate::stats::{HistoryStore, TestResult};
+use crate::stats::{words_per_minute, HistoryStore, TestResult};
 use crate::text::TextGenerator;
 use crate::themes::Theme;
 
@@ -63,6 +63,9 @@ pub struct TypingState {
     /// combining scalar update its grapheme's attempt without retaining an
     /// unbounded event log in endless mode.
     input_attempt_correct: Vec<bool>,
+    /// Correct graphemes removed by word deletion. They stay in the attempt
+    /// counts but no longer count towards WPM.
+    word_deleted_correct: usize,
 }
 
 impl TypingState {
@@ -153,6 +156,31 @@ impl TypingState {
         self.input_attempt_correct.pop();
         // Attempts deliberately remain: corrections must not erase mistakes
         // from accuracy and raw-speed statistics.
+    }
+
+    /// Removes any trailing whitespace and then the word before it.
+    fn delete_word(&mut self) {
+        let is_space = |grapheme: &String| grapheme.chars().all(char::is_whitespace);
+        while self.input.last().is_some_and(is_space) {
+            self.delete_from_word();
+        }
+        while self.input.last().is_some_and(|last| !is_space(last)) {
+            self.delete_from_word();
+        }
+    }
+
+    fn delete_from_word(&mut self) {
+        // Retyping a whole word must not earn its correct letters twice.
+        if self.input_attempt_correct.last() == Some(&true) {
+            self.word_deleted_correct = self.word_deleted_correct.saturating_add(1);
+        }
+        self.backspace();
+    }
+
+    /// Correct attempts that count towards WPM.
+    pub fn wpm_chars(&self) -> usize {
+        self.correct_attempts
+            .saturating_sub(self.word_deleted_correct)
     }
 
     fn is_fixed_target_complete(&self) -> bool {
@@ -356,7 +384,22 @@ impl App {
         let mut inserted = false;
         if let Some(typing) = self.typing.as_mut() {
             match key.code {
+                KeyCode::Backspace
+                    if key
+                        .modifiers
+                        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+                {
+                    typing.delete_word();
+                }
                 KeyCode::Backspace => typing.backspace(),
+                // Many terminals send Ctrl+H for Ctrl+Backspace. Ctrl+Alt is
+                // left alone because some systems report AltGr that way.
+                KeyCode::Char('w' | 'W' | 'h' | 'H')
+                    if key.modifiers.contains(KeyModifiers::CONTROL)
+                        && !key.modifiers.contains(KeyModifiers::ALT) =>
+                {
+                    typing.delete_word();
+                }
                 KeyCode::Enter => {
                     typing.push_token("\n".to_string());
                     inserted = true;
@@ -434,6 +477,7 @@ impl App {
             correct_attempts: 0,
             incorrect_attempts: 0,
             input_attempt_correct: Vec::new(),
+            word_deleted_correct: 0,
         });
         self.state = AppState::Typing;
     }
@@ -463,7 +507,8 @@ impl App {
             _ => typing.elapsed().as_secs_f64(),
         };
         let (correct, incorrect) = typing_counts(typing);
-        let result = TestResult::from_counts(correct, incorrect, elapsed, &self.mode);
+        let mut result = TestResult::from_counts(correct, incorrect, elapsed, &self.mode);
+        result.wpm = words_per_minute(typing.wpm_chars(), elapsed);
         self.last_result = Some(result.clone());
         match self.history_store.append(&result) {
             Ok(outcome) => {
@@ -544,6 +589,18 @@ mod tests {
 
     fn key(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    fn modified(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {
+        KeyEvent::new(code, modifiers)
+    }
+
+    fn delete_word(app: &mut App) {
+        app.handle_key(modified(KeyCode::Char('w'), KeyModifiers::CONTROL));
+    }
+
+    fn typed(app: &App) -> String {
+        app.typing.as_ref().unwrap().input.concat()
     }
 
     fn app_for(mode: Mode, custom_text: Option<&str>) -> Harness {
@@ -800,5 +857,118 @@ mod tests {
             KeyEvent::new_with_kind(KeyCode::Char('a'), KeyModifiers::NONE, KeyEventKind::Repeat);
         harness.app.handle_key(event);
         assert_eq!(harness.app.typing.as_ref().unwrap().input, ["a"]);
+    }
+
+    #[test]
+    fn word_deletion_stops_after_the_previous_whitespace() {
+        for (before, after) in [
+            ("one tw", "one "),
+            ("one ", ""),
+            ("one two ", "one "),
+            ("onetwo", ""),
+            ("one\n\t", ""),
+            ("one two\n\t", "one "),
+            ("one\ntwo", "one\n"),
+            ("one\ttwo", "one\t"),
+            ("one two \n\t  ", "one "),
+            ("  \n\t", ""),
+        ] {
+            let mut harness = app_for(Mode::Custom, Some("a target longer than any input here"));
+            harness.app.start_test();
+            type_text(&mut harness.app, before);
+            delete_word(&mut harness.app);
+            assert_eq!(typed(&harness.app), after, "deleting from {before:?}");
+            let typing = harness.app.typing.as_ref().unwrap();
+            assert_eq!(typing.input.len(), typing.input_attempt_correct.len());
+        }
+    }
+
+    #[test]
+    fn word_deletion_removes_extended_grapheme_clusters_whole() {
+        let mut harness = app_for(Mode::Custom, Some("a target longer than any input here"));
+        harness.app.start_test();
+        type_text(&mut harness.app, "x e\u{301}👩\u{200d}💻");
+        delete_word(&mut harness.app);
+        assert_eq!(typed(&harness.app), "x ");
+    }
+
+    #[test]
+    fn word_deletion_on_empty_input_does_not_start_the_test() {
+        let mut harness = app_for(Mode::Custom, Some("one two"));
+        harness.app.start_test();
+        delete_word(&mut harness.app);
+        harness
+            .app
+            .handle_key(modified(KeyCode::Backspace, KeyModifiers::CONTROL));
+        let typing = harness.app.typing.as_ref().unwrap();
+        assert!(typing.input.is_empty());
+        assert!(typing.start_time.is_none());
+        assert_eq!(harness.app.state, AppState::Typing);
+    }
+
+    #[test]
+    fn modified_keys_delete_a_word_a_grapheme_or_nothing() {
+        let control = KeyModifiers::CONTROL;
+        let alt = KeyModifiers::ALT;
+        let shift = KeyModifiers::SHIFT;
+        for (code, modifiers, after) in [
+            (KeyCode::Backspace, control, "one "),
+            (KeyCode::Backspace, alt, "one "),
+            (KeyCode::Backspace, control | shift, "one "),
+            (KeyCode::Backspace, control | alt, "one "),
+            (KeyCode::Char('w'), control, "one "),
+            (KeyCode::Char('W'), control | shift, "one "),
+            (KeyCode::Char('h'), control, "one "),
+            (KeyCode::Char('H'), control | shift, "one "),
+            (KeyCode::Backspace, KeyModifiers::NONE, "one t"),
+            (KeyCode::Backspace, shift, "one t"),
+            (KeyCode::Char('w'), control | alt, "one tw"),
+            (KeyCode::Char('h'), control | alt, "one tw"),
+            (KeyCode::Char('w'), alt, "one tw"),
+            (KeyCode::Char('a'), control, "one tw"),
+        ] {
+            let mut harness = app_for(Mode::Custom, Some("one two"));
+            harness.app.start_test();
+            type_text(&mut harness.app, "one tw");
+            harness.app.handle_key(modified(code, modifiers));
+            assert_eq!(typed(&harness.app), after, "{modifiers:?} {code:?}");
+        }
+    }
+
+    #[test]
+    fn typing_can_finish_the_test_after_a_word_is_deleted() {
+        let mut harness = app_for(Mode::Custom, Some("one two"));
+        harness.app.start_test();
+        type_text(&mut harness.app, "one tx");
+        delete_word(&mut harness.app);
+        type_text(&mut harness.app, "two");
+        assert_eq!(harness.app.state, AppState::Results);
+    }
+
+    #[test]
+    fn retyping_a_deleted_word_keeps_mistakes_without_raising_wpm() {
+        let mut harness = app_for(Mode::Custom, Some("abc de"));
+        harness.app.start_test();
+        type_text(&mut harness.app, "abx");
+        delete_word(&mut harness.app);
+        type_text(&mut harness.app, "abc d");
+        harness.app.typing.as_mut().unwrap().start_time =
+            Some(Instant::now() - Duration::from_secs(60));
+        type_text(&mut harness.app, "e");
+
+        let result = harness.app.last_result.as_ref().unwrap();
+        assert_eq!(
+            (
+                result.correct_chars,
+                result.incorrect_chars,
+                result.total_chars
+            ),
+            (8, 1, 9)
+        );
+        assert!((result.accuracy - 8.0 / 9.0 * 100.0).abs() < 1e-9);
+        // The deleted "ab" is left out of WPM but not out of raw WPM.
+        assert!((result.wpm - words_per_minute(6, result.duration)).abs() < 1e-9);
+        assert!((result.raw_wpm - words_per_minute(9, result.duration)).abs() < 1e-9);
+        assert!((harness.app.history[0].wpm - result.wpm).abs() < 1e-9);
     }
 }

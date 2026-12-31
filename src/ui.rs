@@ -5,7 +5,7 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::app::{typing_counts, App, AppState, TypingState};
 use crate::modes::{Mode, ModeConfig};
-use crate::stats::format_local_time;
+use crate::stats::{format_local_time, words_per_minute};
 use crate::themes::Theme;
 
 const MIN_WIDTH: u16 = 32;
@@ -283,15 +283,27 @@ fn visible_typing_lines(
 }
 
 fn render_typing_footer(frame: &mut Frame, app: &App, typing: &TypingState, area: Rect) {
-    let hint = if matches!(typing.mode_config, ModeConfig::Endless) {
-        "Type to test  •  Enter finish  •  Esc menu"
+    let (full, short) = if matches!(typing.mode_config, ModeConfig::Endless) {
+        (
+            "Type to test  •  Ctrl+W delete word  •  Enter finish  •  Esc menu",
+            "Type to test  •  Enter finish  •  Esc menu",
+        )
     } else {
-        "Type to test  •  Backspace correct  •  Esc menu"
+        (
+            "Type to test  •  Backspace correct  •  Ctrl+W delete word  •  Esc menu",
+            "Type to test  •  Backspace correct  •  Esc menu",
+        )
+    };
+    let block = plain_block(app);
+    let hint = if UnicodeWidthStr::width(full) <= usize::from(block.inner(area).width) {
+        full
+    } else {
+        short
     };
     frame.render_widget(
         Paragraph::new(hint)
             .style(subtle(app))
-            .block(plain_block(app))
+            .block(block)
             .alignment(Alignment::Center),
         area,
     );
@@ -414,7 +426,7 @@ fn compute_live_stats(typing: &TypingState, elapsed: f64) -> (Option<f64>, f64) 
     } else {
         correct as f64 / total as f64 * 100.0
     };
-    let wpm = (elapsed >= 1.0).then(|| (correct as f64 / 5.0) / (elapsed / 60.0));
+    let wpm = (elapsed >= 1.0).then(|| words_per_minute(typing.wpm_chars(), elapsed));
     (wpm, accuracy)
 }
 
@@ -472,6 +484,7 @@ mod tests {
     use crate::config::Config;
     use crate::stats::{HistoryStore, TestResult};
     use crate::text::TextGenerator;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use ratatui::backend::TestBackend;
 
     fn app() -> (App, tempfile::TempDir) {
@@ -529,6 +542,60 @@ mod tests {
             compute_live_stats(app.typing.as_ref().unwrap(), 0.01).0,
             None
         );
+    }
+
+    #[test]
+    fn live_wpm_leaves_out_word_deleted_correct_letters() {
+        let (mut app, _directory) = app();
+        app.mode = Mode::Custom;
+        app.custom_text = Some("one two three".to_string());
+        app.start_test();
+        for character in "one two".chars() {
+            app.handle_key(KeyEvent::new(KeyCode::Char(character), KeyModifiers::NONE));
+        }
+        app.handle_key(KeyEvent::new(KeyCode::Char('w'), KeyModifiers::CONTROL));
+
+        let (wpm, accuracy) = compute_live_stats(app.typing.as_ref().unwrap(), 60.0);
+        // Only the four characters of "one " still count.
+        assert!((wpm.unwrap() - 0.8).abs() < 1e-9);
+        assert!((accuracy - 100.0).abs() < 1e-9);
+    }
+
+    fn footer_at(app: &App, width: u16) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(width, 12)).unwrap();
+        terminal.draw(|frame| render(frame, app)).unwrap();
+        let buffer = terminal.backend().buffer();
+        // The hint is the middle row of the bordered, three-row footer.
+        let row: String = (1..width - 1)
+            .map(|x| buffer.cell((x, 10)).unwrap().symbol())
+            .collect();
+        row.trim().to_string()
+    }
+
+    #[test]
+    fn typing_footer_mentions_word_deletion_only_when_it_fits() {
+        let (mut app, _directory) = app();
+        for (mode, full, short) in [
+            (
+                Mode::Timed(30),
+                "Type to test  •  Backspace correct  •  Ctrl+W delete word  •  Esc menu",
+                "Type to test  •  Backspace correct  •  Esc menu",
+            ),
+            (
+                Mode::Endless,
+                "Type to test  •  Ctrl+W delete word  •  Enter finish  •  Esc menu",
+                "Type to test  •  Enter finish  •  Esc menu",
+            ),
+        ] {
+            app.mode = mode;
+            app.start_test();
+            // The narrowest terminal whose borders leave room for the hint.
+            let fits = u16::try_from(UnicodeWidthStr::width(full)).unwrap() + 2;
+            assert_eq!(footer_at(&app, 100), full);
+            assert_eq!(footer_at(&app, fits), full);
+            assert_eq!(footer_at(&app, fits - 1), short);
+            assert_eq!(footer_at(&app, 50), short);
+        }
     }
 
     #[test]
