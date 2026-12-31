@@ -24,20 +24,21 @@ pub struct TestResult {
     pub timestamp: Timestamp,
 }
 
+/// Speed over `duration` seconds, counting five characters as one word.
+pub fn words_per_minute(chars: usize, duration: f64) -> f64 {
+    let minutes = duration / 60.0;
+    if minutes > 0.0 {
+        (chars as f64 / 5.0) / minutes
+    } else {
+        0.0
+    }
+}
+
 impl TestResult {
     pub fn from_counts(correct: usize, incorrect: usize, duration: f64, mode: &Mode) -> Self {
         let total = correct.saturating_add(incorrect);
-        let minutes = duration / 60.0;
-        let wpm = if minutes > 0.0 {
-            (correct as f64 / 5.0) / minutes
-        } else {
-            0.0
-        };
-        let raw_wpm = if minutes > 0.0 {
-            (total as f64 / 5.0) / minutes
-        } else {
-            0.0
-        };
+        let wpm = words_per_minute(correct, duration);
+        let raw_wpm = words_per_minute(total, duration);
         let accuracy = if total > 0 {
             (correct as f64 / total as f64) * 100.0
         } else {

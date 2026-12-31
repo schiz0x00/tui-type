@@ -5,7 +5,7 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::app::{typing_counts, App, AppState, TypingState};
 use crate::modes::{Mode, ModeConfig};
-use crate::stats::format_local_time;
+use crate::stats::{format_local_time, words_per_minute};
 use crate::themes::Theme;
 
 const MIN_WIDTH: u16 = 32;
@@ -414,7 +414,7 @@ fn compute_live_stats(typing: &TypingState, elapsed: f64) -> (Option<f64>, f64) 
     } else {
         correct as f64 / total as f64 * 100.0
     };
-    let wpm = (elapsed >= 1.0).then(|| (correct as f64 / 5.0) / (elapsed / 60.0));
+    let wpm = (elapsed >= 1.0).then(|| words_per_minute(typing.wpm_chars(), elapsed));
     (wpm, accuracy)
 }
 
@@ -472,6 +472,7 @@ mod tests {
     use crate::config::Config;
     use crate::stats::{HistoryStore, TestResult};
     use crate::text::TextGenerator;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use ratatui::backend::TestBackend;
 
     fn app() -> (App, tempfile::TempDir) {
@@ -529,6 +530,23 @@ mod tests {
             compute_live_stats(app.typing.as_ref().unwrap(), 0.01).0,
             None
         );
+    }
+
+    #[test]
+    fn live_wpm_leaves_out_word_deleted_correct_letters() {
+        let (mut app, _directory) = app();
+        app.mode = Mode::Custom;
+        app.custom_text = Some("one two three".to_string());
+        app.start_test();
+        for character in "one two".chars() {
+            app.handle_key(KeyEvent::new(KeyCode::Char(character), KeyModifiers::NONE));
+        }
+        app.handle_key(KeyEvent::new(KeyCode::Char('w'), KeyModifiers::CONTROL));
+
+        let (wpm, accuracy) = compute_live_stats(app.typing.as_ref().unwrap(), 60.0);
+        // Only the four characters of "one " still count.
+        assert!((wpm.unwrap() - 0.8).abs() < 1e-9);
+        assert!((accuracy - 100.0).abs() < 1e-9);
     }
 
     #[test]
