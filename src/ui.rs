@@ -283,15 +283,27 @@ fn visible_typing_lines(
 }
 
 fn render_typing_footer(frame: &mut Frame, app: &App, typing: &TypingState, area: Rect) {
-    let hint = if matches!(typing.mode_config, ModeConfig::Endless) {
-        "Type to test  •  Enter finish  •  Esc menu"
+    let (full, short) = if matches!(typing.mode_config, ModeConfig::Endless) {
+        (
+            "Type to test  •  Ctrl+W delete word  •  Enter finish  •  Esc menu",
+            "Type to test  •  Enter finish  •  Esc menu",
+        )
     } else {
-        "Type to test  •  Backspace correct  •  Esc menu"
+        (
+            "Type to test  •  Backspace correct  •  Ctrl+W delete word  •  Esc menu",
+            "Type to test  •  Backspace correct  •  Esc menu",
+        )
+    };
+    let block = plain_block(app);
+    let hint = if UnicodeWidthStr::width(full) <= usize::from(block.inner(area).width) {
+        full
+    } else {
+        short
     };
     frame.render_widget(
         Paragraph::new(hint)
             .style(subtle(app))
-            .block(plain_block(app))
+            .block(block)
             .alignment(Alignment::Center),
         area,
     );
@@ -547,6 +559,43 @@ mod tests {
         // Only the four characters of "one " still count.
         assert!((wpm.unwrap() - 0.8).abs() < 1e-9);
         assert!((accuracy - 100.0).abs() < 1e-9);
+    }
+
+    fn footer_at(app: &App, width: u16) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(width, 12)).unwrap();
+        terminal.draw(|frame| render(frame, app)).unwrap();
+        let buffer = terminal.backend().buffer();
+        // The hint is the middle row of the bordered, three-row footer.
+        let row: String = (1..width - 1)
+            .map(|x| buffer.cell((x, 10)).unwrap().symbol())
+            .collect();
+        row.trim().to_string()
+    }
+
+    #[test]
+    fn typing_footer_mentions_word_deletion_only_when_it_fits() {
+        let (mut app, _directory) = app();
+        for (mode, full, short) in [
+            (
+                Mode::Timed(30),
+                "Type to test  •  Backspace correct  •  Ctrl+W delete word  •  Esc menu",
+                "Type to test  •  Backspace correct  •  Esc menu",
+            ),
+            (
+                Mode::Endless,
+                "Type to test  •  Ctrl+W delete word  •  Enter finish  •  Esc menu",
+                "Type to test  •  Enter finish  •  Esc menu",
+            ),
+        ] {
+            app.mode = mode;
+            app.start_test();
+            // The narrowest terminal whose borders leave room for the hint.
+            let fits = u16::try_from(UnicodeWidthStr::width(full)).unwrap() + 2;
+            assert_eq!(footer_at(&app, 100), full);
+            assert_eq!(footer_at(&app, fits), full);
+            assert_eq!(footer_at(&app, fits - 1), short);
+            assert_eq!(footer_at(&app, 50), short);
+        }
     }
 
     #[test]

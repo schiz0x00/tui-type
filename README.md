@@ -66,6 +66,7 @@ Conflicting options fail explicitly. In particular, `--time` requires `--mode ti
 | Menus | arrows or `j`/`k` | Navigate |
 | Menus | `Enter` | Select or start |
 | Typing | `Backspace` | Remove one grapheme |
+| Typing | `Ctrl+Backspace`, `Alt+Backspace` or `Ctrl+W` | Remove the previous word |
 | Endless typing | `Enter` | Finish and save |
 | Typing | `Esc` | Return to menu |
 | Results | `Tab` or `Enter` | Start a new randomized test |
@@ -74,6 +75,8 @@ Conflicting options fail explicitly. In particular, `--time` requires `--mode ti
 | Anywhere | `Ctrl+C` | Quit |
 
 `q` is ordinary typeable text on the typing screen; it is not a global quit key.
+
+Some terminals send `Ctrl+Backspace` as a plain `Backspace`; use `Ctrl+W` or `Alt+Backspace` there. `Ctrl+H` also removes the previous word, because many terminals send it for `Ctrl+Backspace`.
 
 ## Configuration and history
 
