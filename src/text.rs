@@ -2,8 +2,7 @@ use std::collections::HashSet;
 use std::io;
 use std::path::Path;
 
-use rand::seq::SliceRandom;
-use rand::thread_rng;
+use rand::seq::IndexedRandom;
 
 use crate::cli::{read_utf8_limited, MAX_CUSTOM_TEXT_BYTES};
 
@@ -42,7 +41,7 @@ impl TextGenerator {
     }
 
     pub fn random_words(&self, count: usize) -> String {
-        let mut rng = thread_rng();
+        let mut rng = rand::rng();
         (0..count)
             .filter_map(|_| self.words.choose(&mut rng).map(String::as_str))
             .collect::<Vec<_>>()
@@ -51,7 +50,7 @@ impl TextGenerator {
 
     pub fn random_quote(&self) -> String {
         self.quotes
-            .choose(&mut thread_rng())
+            .choose(&mut rand::rng())
             .expect("validated embedded quote list is non-empty")
             .clone()
     }
